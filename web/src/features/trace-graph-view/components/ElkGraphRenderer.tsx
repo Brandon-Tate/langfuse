@@ -56,6 +56,10 @@ const ZOOM_STEP = 1.4;
 // Below this scale labels are unreadable noise — show only node shape + icon.
 const LABEL_HIDE_SCALE = 0.5;
 const CLICK_MOVE_THRESHOLD = 4; // px; beyond this a pointerup is a drag, not a click
+// Edge "firing" glow: an edge lights while its target node is playing and its
+// source node is playing too — or stopped playing within this linger, which
+// bridges the frame gap of a sequential source→target handoff.
+const EDGE_FIRE_LINGER_MS = 700;
 
 function toPath(points: { x: number; y: number }[]): string {
   return points.map((p, i) => `${i === 0 ? "M" : "L"} ${p.x} ${p.y}`).join(" ");
@@ -133,6 +137,39 @@ export const ElkGraphRenderer: React.FC<ElkGraphRendererProps> = ({
 
   // Highlighted node: hover takes precedence over the sticky selection.
   const focusNode = hoveredId ?? selectedNodeName;
+
+  // Node name → wall-clock expiry of its "recently played" window. Mutated in
+  // the memo below (idempotent upserts/prunes, so re-invocation is safe); the
+  // map is memory, not render state — only the derived firing Set renders.
+  const recentlyActiveRef = useRef<Map<string, number>>(new Map());
+
+  // Edges currently "firing": target playing now, source playing or within the
+  // linger. Recomputes on glow boundary crossings (a few per second), never
+  // per frame. null = playback idle, nothing lit.
+  const firingEdgeIds = useMemo(() => {
+    const recent = recentlyActiveRef.current;
+    if (!activeNodeNames || activeNodeNames.size === 0 || !layout) {
+      recent.clear();
+      return null;
+    }
+    const now = Date.now();
+    for (const [name, until] of recent) {
+      if (until <= now) recent.delete(name);
+    }
+    for (const name of activeNodeNames) {
+      recent.set(name, now + EDGE_FIRE_LINGER_MS);
+    }
+    const firing = new Set<string>();
+    for (const edge of layout.edges) {
+      if (
+        activeNodeNames.has(edge.target) &&
+        (activeNodeNames.has(edge.source) || recent.has(edge.source))
+      ) {
+        firing.add(edge.id);
+      }
+    }
+    return firing.size > 0 ? firing : null;
+  }, [activeNodeNames, layout]);
 
   // Observation-cycling counter per node, e.g. " (2/3)".
   const counters = useMemo(() => {
@@ -439,9 +476,38 @@ export const ElkGraphRenderer: React.FC<ElkGraphRendererProps> = ({
               >
                 <path d="M0,0 L8,4 L0,8 Z" className="fill-primary" />
               </marker>
+              <marker
+                id="graph-arrow-firing"
+                markerUnits="userSpaceOnUse"
+                markerWidth="8"
+                markerHeight="8"
+                refX="7"
+                refY="4"
+                orient="auto"
+              >
+                <path d="M0,0 L8,4 L0,8 Z" className="fill-primary-accent" />
+              </marker>
+              {/* Dash flow toward the target while an edge fires. Distances
+                  ride the stroke-compensation var so the motion keeps its
+                  on-screen scale at any zoom. Static accent styling remains
+                  for reduced-motion users. */}
+              <style>{`
+                @keyframes graph-edge-flow {
+                  to { stroke-dashoffset: calc(-16px * var(--graph-stroke-comp, 1)); }
+                }
+                @media (prefers-reduced-motion: no-preference) {
+                  .graph-edge-firing {
+                    animation: graph-edge-flow 0.45s linear infinite;
+                  }
+                }
+              `}</style>
             </defs>
             {layout.edges.map((edge) => {
+              // Playback firing outranks the hover/selection highlight —
+              // one branch per edge so the styles never stack ambiguously.
+              const firing = firingEdgeIds?.has(edge.id) ?? false;
               const active =
+                !firing &&
                 focusNode != null &&
                 (edge.source === focusNode || edge.target === focusNode);
               return (
@@ -449,18 +515,32 @@ export const ElkGraphRenderer: React.FC<ElkGraphRendererProps> = ({
                   key={edge.id}
                   d={toPath(edge.points)}
                   className={
-                    active
-                      ? "stroke-primary fill-none"
-                      : "stroke-muted-foreground/40 fill-none"
+                    firing
+                      ? "graph-edge-firing stroke-primary-accent fill-none"
+                      : active
+                        ? "stroke-primary fill-none"
+                        : "stroke-muted-foreground/40 fill-none"
                   }
                   // Strokes scale with the world transform (vector-effect can't
                   // reach across the HTML ancestor) — the CSS var, written by
                   // the zoom handler, keeps them visible when zoomed out.
                   style={{
-                    strokeWidth: `calc(${active ? 2 : 1.5}px * var(--graph-stroke-comp, 1))`,
+                    strokeWidth: `calc(${firing ? 2.5 : active ? 2 : 1.5}px * var(--graph-stroke-comp, 1))`,
+                    ...(firing
+                      ? {
+                          strokeDasharray:
+                            "calc(10px * var(--graph-stroke-comp, 1)) calc(6px * var(--graph-stroke-comp, 1))",
+                          filter:
+                            "drop-shadow(0 0 4px hsl(var(--primary-accent) / 0.8))",
+                        }
+                      : {}),
                   }}
                   markerEnd={
-                    active ? "url(#graph-arrow-active)" : "url(#graph-arrow)"
+                    firing
+                      ? "url(#graph-arrow-firing)"
+                      : active
+                        ? "url(#graph-arrow-active)"
+                        : "url(#graph-arrow)"
                   }
                 />
               );

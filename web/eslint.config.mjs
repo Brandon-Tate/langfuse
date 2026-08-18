@@ -75,6 +75,8 @@ export default [
         "warn",
         {
           whitelist: [
+            // Animation hook for playback edge firing in the trace graph; keyframes live in the canvas SVG <style>.
+            "graph-edge-firing",
             // Used by parent arbitrary selectors to tune IO preview section spacing.
             "io-message-header",
             // Used by parent arbitrary selectors to tune IO preview body spacing and borders.

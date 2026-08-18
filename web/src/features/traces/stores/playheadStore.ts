@@ -28,9 +28,12 @@ export type NodeWindow = { id: string; startSec: number; endSec: number };
 export const EMPTY_ACTIVE_IDS: ReadonlySet<string> = new Set();
 
 // Playback compresses to at most this many wall-clock seconds: traces shorter
-// than this play in real time; anything longer scales so the whole trace always
-// plays in exactly this window (no manual speed control).
+// than this play in real time; anything longer scales so the whole trace plays
+// in exactly this window at 1× (the user speed multiplier scales from there).
 export const PLAYBACK_MAX_SECONDS = 10;
+/** User-selectable speed multipliers applied on top of the compressed base rate. */
+export const PLAYBACK_SPEEDS = [0.25, 0.5, 1, 2] as const;
+export type PlaybackSpeed = (typeof PLAYBACK_SPEEDS)[number];
 // RAF suspends in hidden tabs; cap the resumed delta so playback sweeps
 // instead of teleporting to the end after a background-tab or GC stall.
 const MAX_FRAME_SECONDS = 0.25;
@@ -46,6 +49,10 @@ export interface PlayheadState {
   traceDuration: number;
   /** Padded activation windows for every node in the tree. */
   nodeWindows: NodeWindow[];
+  /** Unpadded windows — padding re-derives from these when the speed changes. */
+  rawNodeWindows: NodeWindow[];
+  /** User speed multiplier on top of the compressed base rate. */
+  speed: PlaybackSpeed;
   /** Playhead time in seconds from the timeline origin. Updated ~60fps during
    * playback — consume imperatively (store.subscribe), not via useStore. */
   playheadSec: number;
@@ -60,6 +67,13 @@ export interface PlayheadState {
     stop: () => void;
     /** Move the playhead to an absolute time (seconds from origin) and pause. */
     seekToSec: (sec: number) => void;
+    /**
+     * Change the speed multiplier. Takes effect immediately (the RAF loop
+     * reads it live) and re-pads the glow windows so the minimum wall-clock
+     * glow holds at the new rate. Kept across trace loads — it's a user
+     * preference, not trace state.
+     */
+    setSpeed: (speed: PlaybackSpeed) => void;
     /**
      * Integration seam: sync trace-derived inputs into the store.
      * `hard` (a different trace loaded) also resets playback; a soft sync
@@ -115,13 +129,18 @@ export function buildNodeWindows(
  * observations (events, fast tool calls) would never light up: the playhead
  * samples at frame granularity and playback compresses long traces, so a 5ms
  * span inside a compressed 10s sweep is far narrower than one frame.
+ * The pad scales with the user speed multiplier: at 2× the playhead covers
+ * twice the trace-time per frame, so the window needs twice the span to glow
+ * for the same wall-clock time.
  * Activation-only: rendered bar geometry does NOT use these windows. Pure.
  */
 export function padActivationWindows(
   windows: NodeWindow[],
   traceDuration: number,
+  speed: PlaybackSpeed = 1,
 ): NodeWindow[] {
-  const minSpanSec = MIN_GLOW_WALL_SECONDS * playbackRate(traceDuration);
+  const minSpanSec =
+    MIN_GLOW_WALL_SECONDS * playbackRate(traceDuration) * speed;
   return windows.map((w) =>
     w.endSec - w.startSec >= minSpanSec
       ? w
@@ -191,6 +210,8 @@ export function createPlayheadStore(): PlayheadStore {
     return {
       traceDuration: 0,
       nodeWindows: [],
+      rawNodeWindows: [],
+      speed: 1,
       playheadSec: 0,
       isPlaying: false,
       showPlayhead: false,
@@ -209,10 +230,11 @@ export function createPlayheadStore(): PlayheadStore {
             if (!lastTs) lastTs = ts;
             const dt = Math.min((ts - lastTs) / 1000, MAX_FRAME_SECONDS);
             lastTs = ts;
-            // Live reads each tick — duration/rate stay correct across
-            // same-trace data changes mid-playback.
-            const { traceDuration, playheadSec } = get();
-            const nextSec = playheadSec + dt * playbackRate(traceDuration);
+            // Live reads each tick — duration/rate/speed stay correct across
+            // same-trace data changes and speed switches mid-playback.
+            const { traceDuration, playheadSec, speed } = get();
+            const nextSec =
+              playheadSec + dt * playbackRate(traceDuration) * speed;
             if (nextSec >= traceDuration) {
               positionPlayhead(traceDuration, playheadSec);
               pause();
@@ -238,14 +260,34 @@ export function createPlayheadStore(): PlayheadStore {
           set({ isPlaying: false, showPlayhead: true });
           positionPlayhead(sec);
         },
+        setSpeed: (speed) => {
+          const { rawNodeWindows, traceDuration, showPlayhead } = get();
+          set({
+            speed,
+            nodeWindows: padActivationWindows(
+              rawNodeWindows,
+              traceDuration,
+              speed,
+            ),
+          });
+          // Re-derive the glow for the re-padded windows; a running RAF loop
+          // picks the new rate up on its next live read.
+          if (showPlayhead) positionPlayhead(get().playheadSec);
+        },
         syncTrace: ({ traceDuration, nodeWindows, hard }) => {
-          const padded = padActivationWindows(nodeWindows, traceDuration);
+          const padded = padActivationWindows(
+            nodeWindows,
+            traceDuration,
+            get().speed,
+          );
           if (hard) {
-            // A different trace loaded — reset playback entirely.
+            // A different trace loaded — reset playback entirely (the speed
+            // multiplier survives; it's a user preference).
             cancelRaf();
             set({
               traceDuration,
               nodeWindows: padded,
+              rawNodeWindows: nodeWindows,
               playheadSec: 0,
               isPlaying: false,
               showPlayhead: false,
@@ -256,7 +298,11 @@ export function createPlayheadStore(): PlayheadStore {
           // Same trace, new geometry (level filter, refetch): re-clamp the
           // playhead and recompute the glow; playback (live-reading get())
           // continues seamlessly at the new rate.
-          set({ traceDuration, nodeWindows: padded });
+          set({
+            traceDuration,
+            nodeWindows: padded,
+            rawNodeWindows: nodeWindows,
+          });
           if (get().showPlayhead) positionPlayhead(get().playheadSec);
         },
       },

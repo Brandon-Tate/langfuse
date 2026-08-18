@@ -27,6 +27,7 @@ import { useTraceData } from "./TraceDataContext";
 import {
   buildNodeWindows,
   createPlayheadStore,
+  type PlaybackSpeed,
   type PlayheadStore,
 } from "../stores/playheadStore";
 
@@ -116,6 +117,11 @@ export function useIsPlaying(): boolean {
 /** Whether a playhead has been placed (re-renders only when it toggles). */
 export function useShowPlayhead(): boolean {
   return useStore(usePlayheadStore(), (s) => s.showPlayhead);
+}
+
+/** Current playback-speed multiplier (re-renders only when it changes). */
+export function usePlaybackSpeed(): PlaybackSpeed {
+  return useStore(usePlayheadStore(), (s) => s.speed);
 }
 
 /**

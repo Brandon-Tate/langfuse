@@ -24,11 +24,23 @@ import {
   usePlayhead,
   useIsPlaying,
   useShowPlayhead,
+  usePlaybackSpeed,
 } from "@/src/features/traces/contexts/PlayheadContext";
+import { type PlaybackSpeed } from "@/src/features/traces/stores/playheadStore";
 import { useTraceData } from "@/src/features/traces/contexts/TraceDataContext";
 import { useTraceGraphData } from "@/src/features/traces/contexts/TraceGraphDataContext";
 import { useSearch } from "@/src/features/traces/contexts/SearchContext";
 import { useViewPreferences } from "@/src/features/traces/contexts/ViewPreferencesContext";
+
+// Click order for the speed button: slowing down is the common ask, so the
+// first clicks from 1× step down; 2× closes the cycle for long traces.
+const SPEED_CYCLE: PlaybackSpeed[] = [1, 0.5, 0.25, 2];
+const SPEED_LABELS: Record<PlaybackSpeed, string> = {
+  0.25: "¼×",
+  0.5: "½×",
+  1: "1×",
+  2: "2×",
+};
 
 // A 22px ring around the ~28px (h-7) button; 2px stroke reads at this size.
 const RING_SIZE = 22;
@@ -43,10 +55,11 @@ export function PlaybackControls() {
   const { showGraph } = useViewPreferences();
   const { searchQuery } = useSearch();
   const [viewMode] = useQueryParam("view", StringParam);
-  const { play, pause, stop, getPlayheadSec, subscribePosition } =
+  const { play, pause, stop, setSpeed, getPlayheadSec, subscribePosition } =
     usePlayhead();
   const isPlaying = useIsPlaying();
   const showPlayhead = useShowPlayhead();
+  const speed = usePlaybackSpeed();
   const ringRef = useRef<SVGCircleElement>(null);
 
   // Fill the ring to the current playhead fraction; update imperatively as the
@@ -122,6 +135,20 @@ export function PlaybackControls() {
         ) : (
           <Play className="h-3 w-3 translate-x-px" />
         )}
+      </Button>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        onClick={() => {
+          const index = SPEED_CYCLE.indexOf(speed);
+          setSpeed(SPEED_CYCLE[(index + 1) % SPEED_CYCLE.length]);
+        }}
+        title={`Playback speed ${SPEED_LABELS[speed]} — click to change`}
+        aria-label={`Playback speed ${SPEED_LABELS[speed]}, click to change`}
+        className="h-7 w-7 text-[11px] font-bold tabular-nums"
+      >
+        {SPEED_LABELS[speed]}
       </Button>
       <Button
         type="button"

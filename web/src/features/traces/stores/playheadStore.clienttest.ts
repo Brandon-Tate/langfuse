@@ -91,6 +91,12 @@ describe("padActivationWindows", () => {
     const [padded] = padActivationWindows([w], 10);
     expect(padded).toBe(w);
   });
+
+  it("scales the pad by the speed multiplier", () => {
+    const windows: NodeWindow[] = [{ id: "n", startSec: 0, endSec: 0 }];
+    const [padded] = padActivationWindows(windows, 100, 2); // rate 10 × 2×
+    expect(padded!.endSec).toBeCloseTo(4); // 0.2 wall-clock sec × rate 10 × 2
+  });
 });
 
 describe("computeActiveIds", () => {
@@ -148,6 +154,32 @@ describe("createPlayheadStore actions", () => {
     const first = store.getState().activeIds;
     store.getState().actions.seekToSec(2); // still only "a"
     expect(store.getState().activeIds).toBe(first);
+  });
+
+  it("setSpeed re-pads windows from the raw geometry each time", () => {
+    const store = createPlayheadStore();
+    store.getState().actions.syncTrace({
+      traceDuration: 100,
+      nodeWindows: [{ id: "n", startSec: 0, endSec: 0 }],
+      hard: true,
+    });
+    store.getState().actions.setSpeed(2);
+    expect(store.getState().speed).toBe(2);
+    expect(store.getState().nodeWindows[0]!.endSec).toBeCloseTo(4); // 0.2 × 10 × 2
+    store.getState().actions.setSpeed(0.5);
+    // Derived from raw windows again — not from the previous padding.
+    expect(store.getState().nodeWindows[0]!.endSec).toBeCloseTo(1); // 0.2 × 10 × 0.5
+  });
+
+  it("speed survives a hard trace reset", () => {
+    const store = seededStore();
+    store.getState().actions.setSpeed(0.25);
+    store.getState().actions.syncTrace({
+      traceDuration: 5,
+      nodeWindows: [],
+      hard: true,
+    });
+    expect(store.getState().speed).toBe(0.25);
   });
 
   it("stop clears position, glow, and visibility", () => {
