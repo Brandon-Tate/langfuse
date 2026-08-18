@@ -1,8 +1,10 @@
 /**
  * PlaybackControls - transport for the trace playhead, in the navigation
- * header. The play/pause button is wrapped in a circular progress ring that
- * fills as the playhead sweeps the trace's total time — a compact "where are
- * we in the trace" indicator that isn't tied to the gantt. Stop resets it.
+ * header: explicit play and pause buttons, a speed selector, a seek slider,
+ * and stop. The slider doubles as the "where are we in the trace" indicator
+ * (it replaced an earlier progress ring around the play button) and scrubs:
+ * dragging seeks the playhead — pausing while the pointer is down, resuming
+ * on release if playback was running when the drag started.
  *
  * Shown only when there is something to WATCH play: the timeline view (the
  * sweeping playhead) or a visible graph panel (the node glow). In the default
@@ -11,9 +13,9 @@
  * actively placed, so an in-flight playback keeps its controls across view
  * switches.
  *
- * The ring is driven imperatively off the playhead position feed, so it
- * animates at 60fps without re-rendering (only the play/pause icon flips, via
- * the isPlaying selector).
+ * The slider position is driven imperatively off the playhead position feed,
+ * so it tracks at 60fps without re-rendering (only the play/pause disabled
+ * states flip, via the isPlaying selector).
  */
 
 import { useEffect, useRef } from "react";
@@ -42,12 +44,6 @@ const SPEED_LABELS: Record<PlaybackSpeed, string> = {
   2: "2×",
 };
 
-// A 22px ring around the ~28px (h-7) button; 2px stroke reads at this size.
-const RING_SIZE = 22;
-const RING_STROKE = 2;
-const RING_R = (RING_SIZE - RING_STROKE) / 2;
-const RING_C = 2 * Math.PI * RING_R;
-
 export function PlaybackControls() {
   const { traceDuration } = useTraceData();
   const { isGraphViewAvailable, isLoading: isGraphDataLoading } =
@@ -55,25 +51,34 @@ export function PlaybackControls() {
   const { showGraph } = useViewPreferences();
   const { searchQuery } = useSearch();
   const [viewMode] = useQueryParam("view", StringParam);
-  const { play, pause, stop, setSpeed, getPlayheadSec, subscribePosition } =
-    usePlayhead();
+  const {
+    play,
+    pause,
+    stop,
+    setSpeed,
+    seekToSec,
+    getPlayheadSec,
+    subscribePosition,
+  } = usePlayhead();
   const isPlaying = useIsPlaying();
   const showPlayhead = useShowPlayhead();
   const speed = usePlaybackSpeed();
-  const ringRef = useRef<SVGCircleElement>(null);
+  const sliderRef = useRef<HTMLInputElement>(null);
+  // Scrub lifecycle: while the pointer is down the position feed must not
+  // fight the thumb, and on release playback resumes iff it was running.
+  const isScrubbingRef = useRef(false);
+  const wasPlayingBeforeScrubRef = useRef(false);
 
-  // Fill the ring to the current playhead fraction; update imperatively as the
-  // playhead moves (no re-render). dashoffset goes C → 0 as progress 0 → 1.
+  // Track the playhead on the slider imperatively (no re-render per frame).
   useEffect(() => {
     const apply = (sec: number) => {
-      const frac = traceDuration > 0 ? Math.min(1, sec / traceDuration) : 0;
-      if (ringRef.current) {
-        ringRef.current.style.strokeDashoffset = String(RING_C * (1 - frac));
+      if (!isScrubbingRef.current && sliderRef.current) {
+        sliderRef.current.value = String(sec);
       }
     };
     apply(getPlayheadSec());
     return subscribePosition(apply);
-  }, [traceDuration, getPlayheadSec, subscribePosition]);
+  }, [getPlayheadSec, subscribePosition]);
 
   // A playback surface exists in the timeline view (unless a search query has
   // replaced it with the search list) or when the graph panel renders — a
@@ -90,51 +95,40 @@ export function PlaybackControls() {
     return null;
   }
 
+  const endScrub = () => {
+    if (!isScrubbingRef.current) return;
+    isScrubbingRef.current = false;
+    if (wasPlayingBeforeScrubRef.current) {
+      wasPlayingBeforeScrubRef.current = false;
+      play();
+    }
+  };
+
   return (
     <div className="ml-1 flex shrink-0 flex-row items-center gap-0.5">
       <Button
         type="button"
         variant="ghost"
         size="icon"
-        onClick={isPlaying ? pause : play}
-        title={isPlaying ? "Pause playback" : "Play trace over time"}
-        aria-label={isPlaying ? "Pause playback" : "Play trace over time"}
-        className="relative h-7 w-7"
+        onClick={play}
+        disabled={isPlaying}
+        title="Play trace over time"
+        aria-label="Play trace over time"
+        className="h-7 w-7"
       >
-        <svg
-          className="pointer-events-none absolute inset-0 m-auto"
-          width={RING_SIZE}
-          height={RING_SIZE}
-          viewBox={`0 0 ${RING_SIZE} ${RING_SIZE}`}
-          aria-hidden="true"
-        >
-          <circle
-            cx={RING_SIZE / 2}
-            cy={RING_SIZE / 2}
-            r={RING_R}
-            fill="none"
-            strokeWidth={RING_STROKE}
-            className="stroke-muted-foreground/25"
-          />
-          <circle
-            ref={ringRef}
-            cx={RING_SIZE / 2}
-            cy={RING_SIZE / 2}
-            r={RING_R}
-            fill="none"
-            strokeWidth={RING_STROKE}
-            strokeLinecap="round"
-            strokeDasharray={RING_C}
-            strokeDashoffset={RING_C}
-            transform={`rotate(-90 ${RING_SIZE / 2} ${RING_SIZE / 2})`}
-            className="stroke-primary-accent"
-          />
-        </svg>
-        {isPlaying ? (
-          <Pause className="h-3 w-3" />
-        ) : (
-          <Play className="h-3 w-3 translate-x-px" />
-        )}
+        <Play className="h-3 w-3 translate-x-px" />
+      </Button>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        onClick={pause}
+        disabled={!isPlaying}
+        title="Pause playback"
+        aria-label="Pause playback"
+        className="h-7 w-7"
+      >
+        <Pause className="h-3 w-3" />
       </Button>
       <Button
         type="button"
@@ -150,6 +144,29 @@ export function PlaybackControls() {
       >
         {SPEED_LABELS[speed]}
       </Button>
+      <input
+        ref={sliderRef}
+        type="range"
+        min={0}
+        max={traceDuration}
+        step="any"
+        defaultValue={getPlayheadSec()}
+        onPointerDown={() => {
+          isScrubbingRef.current = true;
+          wasPlayingBeforeScrubRef.current = isPlaying;
+        }}
+        onPointerUp={endScrub}
+        onPointerCancel={endScrub}
+        onInput={(event) => {
+          // Keyboard arrows also land here (no pointer lifecycle): each step
+          // seeks and pauses, matching the timeline scale's seek semantics.
+          seekToSec(Number(event.currentTarget.value));
+        }}
+        title="Drag to move through the trace"
+        aria-label="Seek position in trace"
+        className="h-1 w-24 cursor-pointer"
+        style={{ accentColor: "hsl(var(--primary-accent))" }}
+      />
       <Button
         type="button"
         variant="ghost"
