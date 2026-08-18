@@ -14,6 +14,7 @@ import { useViewPreferences } from "@/src/features/traces/contexts/ViewPreferenc
 import { usePostHogClientCapture } from "@/src/features/posthog-analytics/usePostHogClientCapture";
 import { useTraceAnalyticsDimensions } from "@/src/features/traces/hooks/useTraceAnalyticsDimensions";
 import { useMobileLayoutContextOptional } from "../TraceLayoutMobile";
+import { GraphPlaybackBar } from "../GraphPlaybackBar";
 
 export function TraceGraphView() {
   const { agentGraphData, isLoading } = useTraceGraphData();
@@ -63,12 +64,17 @@ export function TraceGraphView() {
   }
 
   return (
-    <TraceGraphViewComponent
-      agentGraphData={agentGraphData}
-      activeObservationIds={activeObservationIds}
-      viewMode={graphViewMode}
-      onViewModeChange={handleViewModeChange}
-      onObservationSelect={handleObservationSelect}
-    />
+    // Overlay host: the playback bar floats over the canvas bottom so the
+    // graph keeps its full height (see GraphPlaybackBar for why it's here).
+    <div className="relative h-full w-full">
+      <TraceGraphViewComponent
+        agentGraphData={agentGraphData}
+        activeObservationIds={activeObservationIds}
+        viewMode={graphViewMode}
+        onViewModeChange={handleViewModeChange}
+        onObservationSelect={handleObservationSelect}
+      />
+      <GraphPlaybackBar />
+    </div>
   );
 }

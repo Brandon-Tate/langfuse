@@ -15,12 +15,14 @@
 
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
   useRef,
   useState,
   type ReactNode,
+  type SyntheticEvent,
 } from "react";
 import { useStore } from "zustand";
 import { useTraceData } from "./TraceDataContext";
@@ -122,6 +124,57 @@ export function useShowPlayhead(): boolean {
 /** Current playback-speed multiplier (re-renders only when it changes). */
 export function usePlaybackSpeed(): PlaybackSpeed {
   return useStore(usePlayheadStore(), (s) => s.speed);
+}
+
+/**
+ * Shared scrub mechanics for a range-input seek bar (the header transport and
+ * the in-graph playback bar): the slider tracks the playhead imperatively via
+ * the position feed (no re-render per frame), dragging seeks-and-pauses, and
+ * releasing resumes iff playback was running when the drag began. Consumers
+ * own the input markup; wire `sliderRef` plus the three handlers onto it.
+ */
+export function usePlayheadScrubber() {
+  const store = usePlayheadStore();
+  const { play, seekToSec, getPlayheadSec, subscribePosition } = usePlayhead();
+  const sliderRef = useRef<HTMLInputElement>(null);
+  // While the pointer is down the position feed must not fight the thumb.
+  const isScrubbingRef = useRef(false);
+  const wasPlayingBeforeScrubRef = useRef(false);
+
+  useEffect(() => {
+    const apply = (sec: number) => {
+      if (!isScrubbingRef.current && sliderRef.current) {
+        sliderRef.current.value = String(sec);
+      }
+    };
+    apply(getPlayheadSec());
+    return subscribePosition(apply);
+  }, [getPlayheadSec, subscribePosition]);
+
+  const beginScrub = useCallback(() => {
+    isScrubbingRef.current = true;
+    wasPlayingBeforeScrubRef.current = store.getState().isPlaying;
+  }, [store]);
+
+  const endScrub = useCallback(() => {
+    if (!isScrubbingRef.current) return;
+    isScrubbingRef.current = false;
+    if (wasPlayingBeforeScrubRef.current) {
+      wasPlayingBeforeScrubRef.current = false;
+      play();
+    }
+  }, [play]);
+
+  // Keyboard arrows also land here (no pointer lifecycle): each step seeks
+  // and pauses, matching the timeline scale's seek semantics.
+  const onInput = useCallback(
+    (event: SyntheticEvent<HTMLInputElement>) => {
+      seekToSec(Number(event.currentTarget.value));
+    },
+    [seekToSec],
+  );
+
+  return { sliderRef, beginScrub, endScrub, onInput, getPlayheadSec };
 }
 
 /**

@@ -18,7 +18,6 @@
  * states flip, via the isPlaying selector).
  */
 
-import { useEffect, useRef } from "react";
 import { Pause, Play, Square } from "lucide-react";
 import { StringParam, useQueryParam } from "use-query-params";
 import { Button } from "@/src/components/ui/button";
@@ -27,6 +26,7 @@ import {
   useIsPlaying,
   useShowPlayhead,
   usePlaybackSpeed,
+  usePlayheadScrubber,
 } from "@/src/features/traces/contexts/PlayheadContext";
 import { type PlaybackSpeed } from "@/src/features/traces/stores/playheadStore";
 import { useTraceData } from "@/src/features/traces/contexts/TraceDataContext";
@@ -51,34 +51,12 @@ export function PlaybackControls() {
   const { showGraph } = useViewPreferences();
   const { searchQuery } = useSearch();
   const [viewMode] = useQueryParam("view", StringParam);
-  const {
-    play,
-    pause,
-    stop,
-    setSpeed,
-    seekToSec,
-    getPlayheadSec,
-    subscribePosition,
-  } = usePlayhead();
+  const { play, pause, stop, setSpeed } = usePlayhead();
   const isPlaying = useIsPlaying();
   const showPlayhead = useShowPlayhead();
   const speed = usePlaybackSpeed();
-  const sliderRef = useRef<HTMLInputElement>(null);
-  // Scrub lifecycle: while the pointer is down the position feed must not
-  // fight the thumb, and on release playback resumes iff it was running.
-  const isScrubbingRef = useRef(false);
-  const wasPlayingBeforeScrubRef = useRef(false);
-
-  // Track the playhead on the slider imperatively (no re-render per frame).
-  useEffect(() => {
-    const apply = (sec: number) => {
-      if (!isScrubbingRef.current && sliderRef.current) {
-        sliderRef.current.value = String(sec);
-      }
-    };
-    apply(getPlayheadSec());
-    return subscribePosition(apply);
-  }, [getPlayheadSec, subscribePosition]);
+  const { sliderRef, beginScrub, endScrub, onInput, getPlayheadSec } =
+    usePlayheadScrubber();
 
   // A playback surface exists in the timeline view (unless a search query has
   // replaced it with the search list) or when the graph panel renders — a
@@ -94,15 +72,6 @@ export function PlaybackControls() {
   if (traceDuration <= 0 || (!hasPlaybackSurface && !showPlayhead)) {
     return null;
   }
-
-  const endScrub = () => {
-    if (!isScrubbingRef.current) return;
-    isScrubbingRef.current = false;
-    if (wasPlayingBeforeScrubRef.current) {
-      wasPlayingBeforeScrubRef.current = false;
-      play();
-    }
-  };
 
   return (
     <div className="ml-1 flex shrink-0 flex-row items-center gap-0.5">
@@ -151,17 +120,10 @@ export function PlaybackControls() {
         max={traceDuration}
         step="any"
         defaultValue={getPlayheadSec()}
-        onPointerDown={() => {
-          isScrubbingRef.current = true;
-          wasPlayingBeforeScrubRef.current = isPlaying;
-        }}
+        onPointerDown={beginScrub}
         onPointerUp={endScrub}
         onPointerCancel={endScrub}
-        onInput={(event) => {
-          // Keyboard arrows also land here (no pointer lifecycle): each step
-          // seeks and pauses, matching the timeline scale's seek semantics.
-          seekToSec(Number(event.currentTarget.value));
-        }}
+        onInput={onInput}
         title="Drag to move through the trace"
         aria-label="Seek position in trace"
         className="h-1 w-24 cursor-pointer"
