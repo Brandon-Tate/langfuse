@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 
 import {
+  anchorHoldMs,
   buildNodeWindows,
   computeActiveIds,
   createPlayheadStore,
+  isTraceCompleted,
   padActivationWindows,
   playbackRate,
   PLAYBACK_MAX_SECONDS,
@@ -122,6 +124,35 @@ describe("computeActiveIds", () => {
   });
 });
 
+describe("isTraceCompleted", () => {
+  it("is true when every top-level span carries an end time", () => {
+    expect(
+      isTraceCompleted([makeNode("a", 0, 10_000), makeNode("b", 0, 20_000)]),
+    ).toBe(true);
+  });
+
+  it("is false when a span never ended", () => {
+    // A killed, crashed or still-streaming run — no __end__ anchor.
+    expect(
+      isTraceCompleted([makeNode("a", 0, 10_000), makeNode("b", 0, null)]),
+    ).toBe(false);
+  });
+
+  it("looks through the v3 TRACE wrapper to the real spans", () => {
+    // The wrapper's own endTime is null on every v3 trace; reading it would
+    // report every such run as unfinished.
+    const wrapper = {
+      ...makeNode("trace-t1", 0, null, [makeNode("obs", 0, 5_000)]),
+      type: "TRACE",
+    } as TreeNode;
+    expect(isTraceCompleted([wrapper])).toBe(true);
+  });
+
+  it("is false for an empty trace", () => {
+    expect(isTraceCompleted([])).toBe(false);
+  });
+});
+
 describe("createPlayheadStore actions", () => {
   const windows: NodeWindow[] = [
     { id: "a", startSec: 0, endSec: 4 },
@@ -133,6 +164,7 @@ describe("createPlayheadStore actions", () => {
     store.getState().actions.syncTrace({
       traceDuration: 10,
       nodeWindows: windows,
+      traceCompleted: true,
       hard: true,
     });
     return store;
@@ -161,6 +193,7 @@ describe("createPlayheadStore actions", () => {
     store.getState().actions.syncTrace({
       traceDuration: 100,
       nodeWindows: [{ id: "n", startSec: 0, endSec: 0 }],
+      traceCompleted: true,
       hard: true,
     });
     store.getState().actions.setSpeed(2);
@@ -177,6 +210,7 @@ describe("createPlayheadStore actions", () => {
     store.getState().actions.syncTrace({
       traceDuration: 5,
       nodeWindows: [],
+      traceCompleted: true,
       hard: true,
     });
     expect(store.getState().speed).toBe(0.25);
@@ -198,6 +232,7 @@ describe("createPlayheadStore actions", () => {
     store.getState().actions.syncTrace({
       traceDuration: 5,
       nodeWindows: [{ id: "x", startSec: 0, endSec: 5 }],
+      traceCompleted: true,
       hard: true,
     });
     const s = store.getState();
@@ -213,6 +248,7 @@ describe("createPlayheadStore actions", () => {
     store.getState().actions.syncTrace({
       traceDuration: 6,
       nodeWindows: windows,
+      traceCompleted: true,
       hard: false,
     });
     const s = store.getState();
@@ -220,11 +256,103 @@ describe("createPlayheadStore actions", () => {
     expect(s.playheadSec).toBe(6); // re-clamped to the new duration
   });
 
+  it("opens with the start anchor holding the graph alone", () => {
+    vi.useFakeTimers();
+    const store = seededStore();
+    store.getState().actions.play();
+    const opening = store.getState();
+    expect(opening.phase).toBe("start");
+    expect(opening.isPlaying).toBe(true);
+    expect(opening.playheadSec).toBe(0);
+    // Nothing else lit: the anchor owns the canvas for the hold.
+    expect(opening.activeIds.size).toBe(0);
+    vi.advanceTimersByTime(anchorHoldMs(1));
+    expect(store.getState().phase).toBe("sweep");
+    expect([...store.getState().activeIds]).toEqual(["a"]);
+    vi.useRealTimers();
+  });
+
+  it("scales the anchor hold by the speed multiplier", () => {
+    vi.useFakeTimers();
+    const store = seededStore();
+    store.getState().actions.setSpeed(2);
+    store.getState().actions.play();
+    vi.advanceTimersByTime(anchorHoldMs(2));
+    expect(store.getState().phase).toBe("sweep");
+    vi.useRealTimers();
+  });
+
+  it("resuming mid-sweep does not replay the start anchor", () => {
+    vi.useFakeTimers();
+    const store = seededStore();
+    store.getState().actions.seekToSec(5);
+    store.getState().actions.play();
+    expect(store.getState().phase).toBe("sweep");
+    expect(store.getState().playheadSec).toBe(5);
+    vi.useRealTimers();
+  });
+
+  it("pausing during the start anchor cancels the pending hold", () => {
+    vi.useFakeTimers();
+    const store = seededStore();
+    store.getState().actions.play();
+    store.getState().actions.pause();
+    expect(store.getState().phase).toBe("idle");
+    // A surviving timer would drop playback back into a sweep here.
+    vi.advanceTimersByTime(anchorHoldMs(1) * 4);
+    expect(store.getState().phase).toBe("idle");
+    expect(store.getState().isPlaying).toBe(false);
+    vi.useRealTimers();
+  });
+
+  it("closes a finished run with the end anchor", () => {
+    vi.useFakeTimers();
+    const store = createPlayheadStore();
+    store.getState().actions.syncTrace({
+      traceDuration: 0.05,
+      nodeWindows: [{ id: "a", startSec: 0, endSec: 0.05 }],
+      traceCompleted: true,
+      hard: true,
+    });
+    store.getState().actions.play();
+    vi.advanceTimersByTime(anchorHoldMs(1));
+    expect(store.getState().phase).toBe("sweep");
+    vi.advanceTimersByTime(200); // sweep a 0.05s trace to its end
+    expect(store.getState().phase).toBe("end");
+    expect(store.getState().activeIds.size).toBe(0);
+    vi.advanceTimersByTime(anchorHoldMs(1));
+    expect(store.getState().phase).toBe("idle");
+    expect(store.getState().isPlaying).toBe(false);
+    vi.useRealTimers();
+  });
+
+  it("gives a run that never ended no end anchor", () => {
+    vi.useFakeTimers();
+    const store = createPlayheadStore();
+    store.getState().actions.syncTrace({
+      traceDuration: 0.05,
+      nodeWindows: [{ id: "a", startSec: 0, endSec: 0.05 }],
+      traceCompleted: false,
+      hard: true,
+    });
+    store.getState().actions.play();
+    vi.advanceTimersByTime(anchorHoldMs(1));
+    vi.advanceTimersByTime(200);
+    // Straight to idle — __end__ stays dark, which is the whole signal.
+    expect(store.getState().phase).toBe("idle");
+    expect(store.getState().isPlaying).toBe(false);
+    expect(store.getState().playheadSec).toBeCloseTo(0.05);
+    vi.useRealTimers();
+  });
+
   it("play is a no-op without a timeline", () => {
     const store = createPlayheadStore();
-    store
-      .getState()
-      .actions.syncTrace({ traceDuration: 0, nodeWindows: [], hard: true });
+    store.getState().actions.syncTrace({
+      traceDuration: 0,
+      nodeWindows: [],
+      traceCompleted: true,
+      hard: true,
+    });
     store.getState().actions.play();
     expect(store.getState().isPlaying).toBe(false);
   });

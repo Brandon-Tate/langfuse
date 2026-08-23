@@ -9,7 +9,10 @@ import { useCallback } from "react";
 import { TraceGraphView as TraceGraphViewComponent } from "@/src/features/trace-graph-view/components/TraceGraphView";
 import { type GraphViewMode } from "@/src/features/trace-graph-view/types";
 import { useTraceGraphData } from "@/src/features/traces/contexts/TraceGraphDataContext";
-import { useActiveObservationIds } from "@/src/features/traces/contexts/PlayheadContext";
+import {
+  useActiveObservationIds,
+  usePlaybackPhase,
+} from "@/src/features/traces/contexts/PlayheadContext";
 import { useViewPreferences } from "@/src/features/traces/contexts/ViewPreferencesContext";
 import { usePostHogClientCapture } from "@/src/features/posthog-analytics/usePostHogClientCapture";
 import { useTraceAnalyticsDimensions } from "@/src/features/traces/hooks/useTraceAnalyticsDimensions";
@@ -19,6 +22,11 @@ import { GraphPlaybackBar } from "../GraphPlaybackBar";
 export function TraceGraphView() {
   const { agentGraphData, isLoading } = useTraceGraphData();
   const activeObservationIds = useActiveObservationIds();
+  // Phase → anchor mapping lives here: the graph feature stays presentational
+  // and knows only which anchor node is lit, not what playback is doing.
+  const playbackPhase = usePlaybackPhase();
+  const activeAnchor =
+    playbackPhase === "start" || playbackPhase === "end" ? playbackPhase : null;
   const { graphViewMode, setGraphViewMode } = useViewPreferences();
   const capture = usePostHogClientCapture();
   const analyticsDimensions = useTraceAnalyticsDimensions();
@@ -70,6 +78,7 @@ export function TraceGraphView() {
       <TraceGraphViewComponent
         agentGraphData={agentGraphData}
         activeObservationIds={activeObservationIds}
+        activeAnchor={activeAnchor}
         viewMode={graphViewMode}
         onViewModeChange={handleViewModeChange}
         onObservationSelect={handleObservationSelect}

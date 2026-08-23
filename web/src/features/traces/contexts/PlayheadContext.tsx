@@ -29,6 +29,8 @@ import { useTraceData } from "./TraceDataContext";
 import {
   buildNodeWindows,
   createPlayheadStore,
+  isTraceCompleted,
+  type PlaybackPhase,
   type PlaybackSpeed,
   type PlayheadStore,
 } from "../stores/playheadStore";
@@ -43,6 +45,8 @@ export function PlayheadProvider({ children }: { children: ReactNode }) {
     [roots, traceStartTime],
   );
 
+  const traceCompleted = useMemo(() => isTraceCompleted(roots), [roots]);
+
   // One engine instance per mounted trace view, seeded synchronously so the
   // first render already sees the real duration (no "controls flash in" frame).
   const [store] = useState(() => {
@@ -50,6 +54,7 @@ export function PlayheadProvider({ children }: { children: ReactNode }) {
     created.getState().actions.syncTrace({
       traceDuration,
       nodeWindows,
+      traceCompleted,
       hard: true,
     });
     return created;
@@ -68,8 +73,13 @@ export function PlayheadProvider({ children }: { children: ReactNode }) {
     }
     const hard = syncedTraceIdRef.current !== trace.id;
     syncedTraceIdRef.current = trace.id;
-    store.getState().actions.syncTrace({ traceDuration, nodeWindows, hard });
-  }, [store, trace.id, traceDuration, nodeWindows]);
+    store.getState().actions.syncTrace({
+      traceDuration,
+      nodeWindows,
+      traceCompleted,
+      hard,
+    });
+  }, [store, trace.id, traceDuration, nodeWindows, traceCompleted]);
 
   // Halt the RAF loop when the trace view unmounts.
   useEffect(() => () => store.getState().actions.pause(), [store]);
@@ -124,6 +134,15 @@ export function useShowPlayhead(): boolean {
 /** Current playback-speed multiplier (re-renders only when it changes). */
 export function usePlaybackSpeed(): PlaybackSpeed {
   return useStore(usePlayheadStore(), (s) => s.speed);
+}
+
+/**
+ * Current playback beat (re-renders only on phase changes — three per run).
+ * Drives the graph's __start__/__end__ anchor glow, which cannot come from the
+ * activation windows because those nodes own no observation.
+ */
+export function usePlaybackPhase(): PlaybackPhase {
+  return useStore(usePlayheadStore(), (s) => s.phase);
 }
 
 /**
