@@ -25,6 +25,17 @@ import { type TreeNode } from "../types/treeNode";
 /** Activation window of one observation, in seconds from the timeline origin. */
 export type NodeWindow = { id: string; startSec: number; endSec: number };
 
+/**
+ * Playback phase. The sweep is bracketed by two anchor holds that light the
+ * graph's synthetic __start__/__end__ nodes — those carry no observation of
+ * their own (buildGraphCanvasData fabricates them with render-time
+ * timestamps), so they can never glow off the activation windows and are
+ * driven from here instead.
+ * "end" is only ever entered for a run that actually finished; see
+ * traceCompleted.
+ */
+export type PlaybackPhase = "idle" | "start" | "sweep" | "end";
+
 export const EMPTY_ACTIVE_IDS: ReadonlySet<string> = new Set();
 
 // Playback compresses to at most this many wall-clock seconds: traces shorter
@@ -43,6 +54,35 @@ const END_EPSILON_SECONDS = 0.05;
 // playback, however short it is in trace time (windows are padded by this
 // span × the playback rate).
 const MIN_GLOW_WALL_SECONDS = 0.2;
+// The __start__/__end__ anchor nodes hold the graph alone for this many
+// WALL-CLOCK seconds, before and after the sweep.
+const ANCHOR_HOLD_WALL_SECONDS = 1;
+
+/**
+ * Anchor hold in milliseconds. Divided by the speed multiplier so 2× playback
+ * is brisk end to end rather than sweeping fast between two full-length
+ * holds — the same "wall-clock, scaled by speed" contract as the minimum glow.
+ */
+export function anchorHoldMs(speed: PlaybackSpeed): number {
+  return (ANCHOR_HOLD_WALL_SECONDS / speed) * 1000;
+}
+
+/**
+ * Did this run actually finish? Only a trace whose top-level spans all carry
+ * an end time did — a killed, crashed or still-streaming run leaves endTime
+ * null, and gets no __end__ anchor. Deliberately NOT a check on level/status:
+ * a run that ended in an error still ended, and on agent traces ERROR is
+ * dominated by LangGraph handoffs that are not failures at all.
+ * The v3 TRACE wrapper is not an observation and carries no reliable end time,
+ * so completion is decided by the real spans underneath it. Pure.
+ */
+export function isTraceCompleted(roots: TreeNode[]): boolean {
+  const spans = roots.flatMap((root) =>
+    root.type === "TRACE" ? root.children : [root],
+  );
+  if (spans.length === 0) return false;
+  return spans.every((span) => span.endTime != null);
+}
 
 export interface PlayheadState {
   /** Total trace span in seconds (0 = no timeline to play). */
@@ -58,6 +98,10 @@ export interface PlayheadState {
   playheadSec: number;
   isPlaying: boolean;
   showPlayhead: boolean;
+  /** Which beat of playback is running — drives the graph's anchor nodes. */
+  phase: PlaybackPhase;
+  /** Whether the run finished, i.e. whether an __end__ anchor is warranted. */
+  traceCompleted: boolean;
   /** Observations "playing" at the playhead — drives the timeline/graph glow. */
   activeIds: ReadonlySet<string>;
   actions: {
@@ -83,6 +127,7 @@ export interface PlayheadState {
     syncTrace: (input: {
       traceDuration: number;
       nodeWindows: NodeWindow[];
+      traceCompleted: boolean;
       hard: boolean;
     }) => void;
   };
@@ -180,11 +225,26 @@ export function createPlayheadStore(): PlayheadStore {
   // page can mount two providers) — they live in this closure, not module scope.
   let raf: number | null = null;
   let lastTs = 0;
+  // Anchor-hold timer. Same per-instance ownership as the RAF handle.
+  let holdTimer: ReturnType<typeof setTimeout> | null = null;
 
   return createStore<PlayheadState>()((set, get) => {
     const cancelRaf = () => {
       if (raf != null) cancelAnimationFrame(raf);
       raf = null;
+    };
+
+    const cancelHold = () => {
+      if (holdTimer != null) clearTimeout(holdTimer);
+      holdTimer = null;
+    };
+
+    // Every interruption (pause, stop, seek, trace swap) must stop BOTH clocks
+    // — a surviving hold timer would fire a phase change into a playback that
+    // is no longer running.
+    const haltClocks = () => {
+      cancelRaf();
+      cancelHold();
     };
 
     // Move the playhead across [prevSec, sec]: clamp, recompute the active set
@@ -203,8 +263,46 @@ export function createPlayheadStore(): PlayheadStore {
     };
 
     const pause = () => {
+      haltClocks();
+      set({ isPlaying: false, phase: "idle" });
+    };
+
+    // Close the sweep. A finished run gets the __end__ anchor: the glow is
+    // cleared so the anchor holds the graph alone, mirroring the start beat.
+    // A run that never ended stops here with __end__ left dark — that absence
+    // is the signal.
+    const finishSweep = () => {
       cancelRaf();
-      set({ isPlaying: false });
+      if (!get().traceCompleted) {
+        set({ isPlaying: false, phase: "idle" });
+        return;
+      }
+      set({ phase: "end", activeIds: EMPTY_ACTIVE_IDS });
+      holdTimer = setTimeout(() => {
+        holdTimer = null;
+        set({ isPlaying: false, phase: "idle" });
+      }, anchorHoldMs(get().speed));
+    };
+
+    const runSweep = () => {
+      lastTs = 0;
+      const step = (ts: number) => {
+        if (!lastTs) lastTs = ts;
+        const dt = Math.min((ts - lastTs) / 1000, MAX_FRAME_SECONDS);
+        lastTs = ts;
+        // Live reads each tick — duration/rate/speed stay correct across
+        // same-trace data changes and speed switches mid-playback.
+        const { traceDuration, playheadSec, speed } = get();
+        const nextSec = playheadSec + dt * playbackRate(traceDuration) * speed;
+        if (nextSec >= traceDuration) {
+          positionPlayhead(traceDuration, playheadSec);
+          finishSweep();
+          return;
+        }
+        positionPlayhead(nextSec, playheadSec);
+        raf = requestAnimationFrame(step);
+      };
+      raf = requestAnimationFrame(step);
     };
 
     return {
@@ -215,49 +313,51 @@ export function createPlayheadStore(): PlayheadStore {
       playheadSec: 0,
       isPlaying: false,
       showPlayhead: false,
+      phase: "idle",
+      traceCompleted: false,
       activeIds: EMPTY_ACTIVE_IDS,
       actions: {
         play: () => {
-          if (get().traceDuration <= 0) return;
-          cancelRaf();
+          const { traceDuration, playheadSec } = get();
+          if (traceDuration <= 0) return;
+          haltClocks();
           set({ showPlayhead: true, isPlaying: true });
-          // Restart from the beginning if the playhead is at (or past) the end.
-          if (get().playheadSec >= get().traceDuration - END_EPSILON_SECONDS) {
-            positionPlayhead(0);
+          // Resuming from a paused mid-sweep position replays neither anchor:
+          // the start beat belongs to a run played from the top.
+          const atEnd = playheadSec >= traceDuration - END_EPSILON_SECONDS;
+          if (!atEnd && playheadSec > 0) {
+            set({ phase: "sweep" });
+            runSweep();
+            return;
           }
-          lastTs = 0;
-          const step = (ts: number) => {
-            if (!lastTs) lastTs = ts;
-            const dt = Math.min((ts - lastTs) / 1000, MAX_FRAME_SECONDS);
-            lastTs = ts;
-            // Live reads each tick — duration/rate/speed stay correct across
-            // same-trace data changes and speed switches mid-playback.
-            const { traceDuration, playheadSec, speed } = get();
-            const nextSec =
-              playheadSec + dt * playbackRate(traceDuration) * speed;
-            if (nextSec >= traceDuration) {
-              positionPlayhead(traceDuration, playheadSec);
-              pause();
-              return;
-            }
-            positionPlayhead(nextSec, playheadSec);
-            raf = requestAnimationFrame(step);
-          };
-          raf = requestAnimationFrame(step);
+          // Start anchor: hold at the origin with nothing else lit, so
+          // __start__ has the graph to itself, then sweep from 0.
+          set({
+            phase: "start",
+            playheadSec: 0,
+            activeIds: EMPTY_ACTIVE_IDS,
+          });
+          holdTimer = setTimeout(() => {
+            holdTimer = null;
+            set({ phase: "sweep" });
+            positionPlayhead(0);
+            runSweep();
+          }, anchorHoldMs(get().speed));
         },
         pause,
         stop: () => {
-          cancelRaf();
+          haltClocks();
           set({
             playheadSec: 0,
             isPlaying: false,
             showPlayhead: false,
+            phase: "idle",
             activeIds: EMPTY_ACTIVE_IDS,
           });
         },
         seekToSec: (sec) => {
-          cancelRaf();
-          set({ isPlaying: false, showPlayhead: true });
+          haltClocks();
+          set({ isPlaying: false, showPlayhead: true, phase: "idle" });
           positionPlayhead(sec);
         },
         setSpeed: (speed) => {
@@ -274,7 +374,7 @@ export function createPlayheadStore(): PlayheadStore {
           // picks the new rate up on its next live read.
           if (showPlayhead) positionPlayhead(get().playheadSec);
         },
-        syncTrace: ({ traceDuration, nodeWindows, hard }) => {
+        syncTrace: ({ traceDuration, nodeWindows, traceCompleted, hard }) => {
           const padded = padActivationWindows(
             nodeWindows,
             traceDuration,
@@ -283,25 +383,29 @@ export function createPlayheadStore(): PlayheadStore {
           if (hard) {
             // A different trace loaded — reset playback entirely (the speed
             // multiplier survives; it's a user preference).
-            cancelRaf();
+            haltClocks();
             set({
               traceDuration,
               nodeWindows: padded,
               rawNodeWindows: nodeWindows,
+              traceCompleted,
               playheadSec: 0,
               isPlaying: false,
               showPlayhead: false,
+              phase: "idle",
               activeIds: EMPTY_ACTIVE_IDS,
             });
             return;
           }
           // Same trace, new geometry (level filter, refetch): re-clamp the
           // playhead and recompute the glow; playback (live-reading get())
-          // continues seamlessly at the new rate.
+          // continues seamlessly at the new rate. traceCompleted re-reads too,
+          // so a run that finishes mid-playback earns its __end__ anchor.
           set({
             traceDuration,
             nodeWindows: padded,
             rawNodeWindows: nodeWindows,
+            traceCompleted,
           });
           if (get().showPlayhead) positionPlayhead(get().playheadSec);
         },

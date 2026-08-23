@@ -31,6 +31,13 @@ type TraceGraphViewProps = {
    * Mapped to their node names here so the graph glows in sync with the timeline.
    */
   activeObservationIds?: ReadonlySet<string>;
+  /**
+   * Which synthetic anchor node is lit, if any. These nodes own no observation
+   * (they're fabricated in buildGraphCanvasData with render-time timestamps),
+   * so they can never glow via activeObservationIds and are driven by the
+   * host's playback beats instead.
+   */
+  activeAnchor?: "start" | "end" | null;
   /** How the graph is built (aggregated vs expanded) — see GraphViewMode. */
   viewMode?: GraphViewMode;
   /** When provided, the mode switch is rendered over the canvas. */
@@ -46,6 +53,7 @@ type TraceGraphViewProps = {
 export const TraceGraphView: React.FC<TraceGraphViewProps> = ({
   agentGraphData,
   activeObservationIds,
+  activeAnchor = null,
   viewMode = "aggregated",
   onViewModeChange,
   onObservationSelect,
@@ -141,6 +149,15 @@ export const TraceGraphView: React.FC<TraceGraphViewProps> = ({
   }, [normalizedData, agentGraphData, isExpanded]);
 
   const activeNodeNames = useMemo(() => {
+    // An anchor beat owns the canvas alone — the host clears the observation
+    // glow for its duration, so this never merges the two.
+    if (activeAnchor) {
+      return new Set([
+        activeAnchor === "start"
+          ? LANGFUSE_START_NODE_NAME
+          : LANGFUSE_END_NODE_NAME,
+      ]);
+    }
     if (!activeObservationIds || activeObservationIds.size === 0) return null;
     const names = new Set<string>();
     for (const id of activeObservationIds) {
@@ -148,7 +165,7 @@ export const TraceGraphView: React.FC<TraceGraphViewProps> = ({
       if (name) names.add(name);
     }
     return names;
-  }, [activeObservationIds, observationToNodeName]);
+  }, [activeAnchor, activeObservationIds, observationToNodeName]);
 
   // Reset indices when graph data changes (new trace loaded)
   useEffect(() => {
