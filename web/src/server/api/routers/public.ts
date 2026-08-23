@@ -31,6 +31,16 @@ export const publicRouter = createTRPCRouter({
     // Skip update check on Langfuse Cloud
     if (env.NEXT_PUBLIC_LANGFUSE_CLOUD_REGION) return null;
 
+    // Opt-in on self-hosted, and returning BEFORE the fetch is the whole point:
+    // this is the one outbound call an otherwise sealed instance makes, and it
+    // fires on every authenticated page load. It carries no project, user or
+    // trace data — only the version and whatever the egress IP reveals — but a
+    // privacy-sensitive or air-gapped deployment should not have to take that
+    // on trust. TELEMETRY_ENABLED does not cover it, hence a flag of its own.
+    // A null result already renders as "current", so the sidebar just stops
+    // offering an upgrade hint.
+    if (env.LANGFUSE_UPDATE_CHECK_ENABLED !== "true") return null;
+
     let body;
     try {
       const response = await fetch(
