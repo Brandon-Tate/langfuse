@@ -138,6 +138,13 @@ export const env = createEnv({
       .default("false"),
     // Telemetry
     TELEMETRY_ENABLED: z.enum(["true", "false"]).optional(),
+    // Outbound release check. Off by default here: otherwise every
+    // authenticated page load has the SERVER call langfuse.com to ask whether a
+    // newer version exists. It carries no project, user or trace data — only
+    // the version string and whatever the egress IP reveals — but it is NOT
+    // gated by TELEMETRY_ENABLED, so disabling telemetry does not stop it.
+    // Set "true" to restore the sidebar upgrade indicator.
+    LANGFUSE_UPDATE_CHECK_ENABLED: z.enum(["true", "false"]).default("false"),
     // Mulesoft SFDC sync (Langfuse Cloud only). All must be set for the
     // SfdcService factory to return a non-null instance; otherwise the
     // integration is a no-op.
@@ -668,6 +675,7 @@ export const env = createEnv({
     SALT: process.env.SALT,
     LANGFUSE_CSP_ENFORCE_HTTPS: process.env.LANGFUSE_CSP_ENFORCE_HTTPS,
     TELEMETRY_ENABLED: process.env.TELEMETRY_ENABLED,
+    LANGFUSE_UPDATE_CHECK_ENABLED: process.env.LANGFUSE_UPDATE_CHECK_ENABLED,
     // Default org, project and role
     LANGFUSE_DEFAULT_ORG_ID: process.env.LANGFUSE_DEFAULT_ORG_ID,
     LANGFUSE_DEFAULT_ORG_ROLE: process.env.LANGFUSE_DEFAULT_ORG_ROLE,
