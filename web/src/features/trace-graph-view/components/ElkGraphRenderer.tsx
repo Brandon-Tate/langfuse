@@ -142,6 +142,12 @@ export const ElkGraphRenderer: React.FC<ElkGraphRendererProps> = ({
   // the memo below (idempotent upserts/prunes, so re-invocation is safe); the
   // map is memory, not render state — only the derived firing Set renders.
   const recentlyActiveRef = useRef<Map<string, number>>(new Map());
+  // The previous glow set. The linger has to be measured from when a node
+  // LEAVES the active set, and this memo only runs on set changes, so a node
+  // lit for longer than the linger would otherwise expire while still playing
+  // and hand off to its target with its outgoing edges already dark. Re-stamped
+  // below at the exact moment it stops playing.
+  const previouslyActiveRef = useRef<ReadonlySet<string> | null>(null);
 
   // Edges currently "firing": target playing now, source playing or within the
   // linger. Recomputes on glow boundary crossings (a few per second), never
@@ -150,9 +156,18 @@ export const ElkGraphRenderer: React.FC<ElkGraphRendererProps> = ({
     const recent = recentlyActiveRef.current;
     if (!activeNodeNames || activeNodeNames.size === 0 || !layout) {
       recent.clear();
+      previouslyActiveRef.current = null;
       return null;
     }
     const now = Date.now();
+    // Anything lit a moment ago has just stopped: restart its linger from now,
+    // before the prune, so a long glow (or a full-second anchor beat) hands off
+    // to its target with its outgoing edges still live.
+    const previous = previouslyActiveRef.current;
+    if (previous) {
+      for (const name of previous) recent.set(name, now + EDGE_FIRE_LINGER_MS);
+    }
+    previouslyActiveRef.current = activeNodeNames;
     for (const [name, until] of recent) {
       if (until <= now) recent.delete(name);
     }
