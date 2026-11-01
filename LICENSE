@@ -1,25 +1,46 @@
-Copyright (c) 2023-2026 ClickHouse, Inc.
+HammerForgeAI Proprietary License
+Version 1.0
 
-Portions of this software are licensed as follows:
+Copyright (c) 2026 HammerForgeAI. All rights reserved.
 
-- All content that resides under the "ee/", "web/src/ee/", and/or "worker/src/ee/" directories of this repository, if these directories exist, is licensed under the license defined in "ee/LICENSE".
-- All third party components incorporated into the Langfuse Software are licensed under the original license provided by the owner of the applicable component.
-- Content outside of the above mentioned directories or restrictions above is available under the "MIT Expat" license as defined below.
+This repository, including all source code, configuration, documentation,
+prompts, assets and other material authored by HammerForgeAI in it (together,
+the "HammerForgeAI Work"), is proprietary and confidential. It is not open
+source.
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+1. NO LICENSE GRANTED
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+No license or right, express or implied, is granted to any person or entity to
+copy, reproduce, modify, translate, adapt, publish, distribute, sublicense,
+sell, lease, lend, host for third parties, or otherwise use the HammerForgeAI
+Work, in whole or in part, in any form, without the prior written permission of
+HammerForgeAI.
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+2. UPSTREAM AND THIRD-PARTY MATERIAL
+
+This repository may incorporate material from third parties, including
+open-source projects from which it was forked or which it patches, vendors or
+links against. That material remains governed solely by its own license and
+copyright, which are reproduced in the licenses/ directory and in
+THIRD_PARTY.md. This license does not modify, limit or supersede those terms,
+and grants no right in that material beyond what its own license grants. This
+license applies only to the HammerForgeAI Work.
+
+3. CONTRIBUTIONS
+
+Unless agreed otherwise in writing, any contribution made to this repository
+becomes part of the HammerForgeAI Work and is licensed to HammerForgeAI under
+this license.
+
+4. NO WARRANTY
+
+THE HAMMERFORGEAI WORK IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO
+EVENT SHALL HAMMERFORGEAI BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY
+ARISING FROM THE HAMMERFORGEAI WORK OR ITS USE.
+
+5. TERMINATION
+
+Any permission granted by HammerForgeAI in writing terminates automatically on
+breach of its terms.
